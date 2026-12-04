@@ -37,7 +37,7 @@ class EncerramentoComStreamAbertoTest {
     Path dir;
 
     @Test
-    void encerraEmMenosDeCincoSegundosComStreamAberto() throws Exception {
+    void encerraEmMenosDeDoisSegundosComStreamAberto() throws Exception {
         ConfigurableApplicationContext context = new SpringApplicationBuilder(SquadDesktopApplication.class)
                 .properties("server.port=0",
                         "squad.data-dir=" + dir.resolve("dados"),
@@ -60,7 +60,7 @@ class EncerramentoComStreamAbertoTest {
             closed = true;
             Duration took = Duration.ofNanos(System.nanoTime() - start);
 
-            assertThat(took).as("encerramento com SSE aberto").isLessThan(Duration.ofSeconds(5));
+            assertThat(took).as("encerramento com SSE aberto").isLessThan(Duration.ofSeconds(2));
             streamEnded.get(5, TimeUnit.SECONDS);
         } finally {
             if (!closed) {

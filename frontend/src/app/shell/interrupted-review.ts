@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, OnInit, inject, signal } from '@ang
 
 import { Api } from '../core/api';
 import { dateTime } from '../core/format';
+import type { FileChange } from '../core/models';
 import { Toasts } from '../core/toasts';
 import { WorkspaceStore } from '../state/workspace.store';
 import { Icon } from './icon';
@@ -21,18 +22,11 @@ export interface InterruptedItem {
   demo: boolean;
 }
 
-interface FolderChange {
-  path: string;
-  status: string;
-  additions: number | null;
-  deletions: number | null;
-}
-
 interface FolderChanges {
   cwd: string | null;
   exists: boolean;
   repository: boolean;
-  changes: FolderChange[];
+  changes: FileChange[];
   truncated: boolean;
   note: string | null;
 }
@@ -145,6 +139,8 @@ export class InterruptedReview implements OnInit {
   private readonly toasts = inject(Toasts);
   private readonly workspace = inject(WorkspaceStore);
 
+  readonly when = dateTime;
+  readonly short = clip;
   readonly items = signal<InterruptedItem[]>([]);
   readonly open = signal(false);
   readonly busy = signal<string | null>(null);
@@ -165,14 +161,6 @@ export class InterruptedReview implements OnInit {
     } catch {
       // serviço antigo ou indisponível: nada a revisar
     }
-  }
-
-  when(at: string): string {
-    return dateTime(at);
-  }
-
-  short(text: string): string {
-    return clip(text);
   }
 
   async loadChanges(item: InterruptedItem): Promise<void> {

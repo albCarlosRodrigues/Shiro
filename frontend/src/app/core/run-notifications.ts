@@ -65,21 +65,37 @@ export class RunNotifications {
   private readonly desktop = inject(Desktop);
   private readonly startedAt = Date.now();
   private readonly permissionNotified = new Set<string>();
+  private readonly permissionPending = new Set<string>();
 
   constructor() {
     const bridge = this.desktop.bridge;
     if (!bridge?.notify) return;
-    inject(EventStream).events$.subscribe(event => this.handle(event));
+    inject(EventStream).events$.subscribe(event => void this.handle(event));
   }
 
-  private handle(event: RunEventEnvelope): void {
+  private async handle(event: RunEventEnvelope): Promise<void> {
     const at = Date.parse(event.at);
     if (Number.isFinite(at) && at < this.startedAt - 2_000) return;
-    if (event.type === 'permission.denied') {
-      if (this.permissionNotified.has(event.runId)) return;
-      this.permissionNotified.add(event.runId);
-    }
+
+    const bridge = this.desktop.bridge;
     const notice = noticeFor(event);
-    if (notice) void this.desktop.bridge?.notify?.(notice).catch(() => undefined);
+    if (!notice || !bridge?.notify) return;
+
+    const permissionRunId = event.type === 'permission.denied' ? event.runId : null;
+    if (permissionRunId !== null) {
+      if (this.permissionNotified.has(permissionRunId) || this.permissionPending.has(permissionRunId)) return;
+      this.permissionPending.add(permissionRunId);
+    }
+
+    try {
+      const result = await bridge.notify(notice);
+      if (permissionRunId !== null && result?.shown === true) {
+        this.permissionNotified.add(permissionRunId);
+      }
+    } catch {
+      // Uma falha no shell não impede que os próximos eventos sejam processados.
+    } finally {
+      if (permissionRunId !== null) this.permissionPending.delete(permissionRunId);
+    }
   }
 }
