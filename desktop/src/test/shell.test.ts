@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 
-import { javaArgs, parseReady, resolveLayout, shutdownSummary, startFailureMessage, utf8Locale } from '../backend';
+import { BackendProcess, ShutdownLog, javaArgs, parseReady, resolveLayout, startFailureMessage, utf8Locale } from '../backend';
 import {
   IpcValidationError, isTrustedSender, validateOpenText, validatePickFolder, validateSaveText, validateWindowAction,
 } from '../ipc-contract';
@@ -119,13 +120,53 @@ describe('log e janela', () => {
   });
 });
 
-describe('resumo do encerramento', () => {
-  it('registra a duração e o código quando o serviço sai sozinho', () => {
-    assert.equal(shutdownSummary(243, false, 0), 'Encerramento concluído em 0.24 s (código 0).\n');
+describe('log do encerramento', () => {
+  function setup() {
+    const lines: string[] = [];
+    const log = new LogFile('privado/backend.log');
+    log.write = line => lines.push(line);
+    const backend = new BackendProcess({
+      layout: { java: '', jar: '', staticDir: '', source: 'desenvolvimento' },
+      dataDir: 'privado', runDir: 'privado', log, parentPid: 1,
+    });
+    // Sem spawn nem PID real, inclusive ao simular o prazo esgotado.
+    const child = new ChildProcess();
+    Object.assign(backend, { child });
+    return { lines, backend, child, timing: new ShutdownLog(log) };
+  }
+
+  it('mede a consulta, o POST e a espera uma vez e preserva o código de saída', async () => {
+    const { backend, child, lines, timing } = setup();
+    backend.request = async <T>(method: string) => {
+      if (method === 'POST') {
+        Object.assign(child, { exitCode: 0 });
+        child.emit('exit', 0);
+      }
+      return { active: false, runs: 0 } as T;
+    };
+    await backend.activeWork(timing);
+    await backend.stop(10, timing);
+    assert.deepEqual(lines.map(line => line.replace(/\d+/g, '#')), [
+      ...['activeWork', 'postShutdown', 'waitExit'].map(name =>
+        `shutdown fase=${name} ms=# total_ms=# origem=shell resultado=ok\n`),
+      'shutdown fase=total ms=# total_ms=# origem=shell resultado=normal codigo=#\n',
+    ]);
+    assert.match(lines[3], /codigo=0\n$/);
   });
 
-  it('avisa quando foi preciso forçar', () => {
-    assert.match(shutdownSummary(12_004, true, null), /forçado depois de 12\.00 s/);
+  it('avisa antes de killTree e omite o conteúdo dos erros de rede', async () => {
+    const { backend, lines, timing } = setup();
+    backend.request = async () => { throw new Error('privado/dados'); };
+    assert.equal(await backend.activeWork(timing), null);
+    await backend.stop(1, timing);
+    assert.equal(lines.length, 6);
+    assert.match(lines[0], /fase=activeWork .*resultado=falha/);
+    assert.match(lines[1], /fase=postShutdown .*resultado=falha/);
+    assert.match(lines[2], /fase=waitExit .*resultado=timeout/);
+    assert.match(lines[3], /^WARN shutdown .*acionando killTree/);
+    assert.match(lines[4], /fase=killTree ms=\d+ total_ms=\d+/);
+    assert.match(lines[5], /fase=total ms=(\d+) total_ms=\1 .*resultado=forcado/);
+    assert.doesNotMatch(lines.join(''), /privado/);
   });
 });
 
@@ -145,8 +186,8 @@ describe('arquivo de log', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shiro-log-'));
     const log = new LogFile(path.join(dir, 'backend.log'));
     log.open();
-    log.write('Encerramento concluído em 0.21 s (código 0).\n');
+    new ShutdownLog(log).total('normal', 0);
     await log.close();
-    assert.match(fs.readFileSync(path.join(dir, 'backend.log'), 'utf8'), /Encerramento concluído em 0\.21 s/);
+    assert.match(fs.readFileSync(path.join(dir, 'backend.log'), 'utf8'), /shutdown fase=total .*resultado=normal codigo=0\n$/);
   });
 });
