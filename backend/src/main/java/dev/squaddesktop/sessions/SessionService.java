@@ -116,6 +116,7 @@ public class SessionService {
             Session c = find(tx, id).orElseThrow(() -> ApiException.notFound("Sessão", id));
             String now = now();
             tx.update("UPDATE session SET claude_session_id = NULL, updated_at = ? WHERE id = ?", now, id);
+            tx.update("DELETE FROM executor_session WHERE session_id=?",id);
             appendMessage(tx, id, null, Message.Role.SYSTEM, "Contexto reiniciado. A próxima mensagem começa uma conversa nova com o agente.", now);
             return c.withoutClaudeSession(now);
         });
