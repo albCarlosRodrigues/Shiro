@@ -1,0 +1,25 @@
+name: Contexto de execucao
+on:
+  pull_request:
+    paths:
+      - 'backend/**'
+      - '.github/workflows/contexto.yml'
+  push:
+    branches: ['perf/issue-6-contexto']
+permissions:
+  contents: read
+jobs:
+  contexto:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+      - name: Verificar bytes por turno e continuidade da sessao
+        working-directory: backend
+        run: mvn -B -Dtest=NativeContextTest,ExecutionCoordinationTest test
