@@ -56,6 +56,9 @@ public final class ClaudeRunExecutor implements RunExecutor {
         if (!status.usable()) {
             return RunOutcome.failure(null, FailureCodes.CLI_UNSUPPORTED, status.problem(), List.of());
         }
+        if (spec.resumeSessionId()!=null && !status.capabilities().resume()) {
+            return RunOutcome.failure(null,FailureCodes.CLI_UNSUPPORTED,"Esta versão do Claude Code não permite retomar a sessão.",List.of());
+        }
         if(spec.tools()!=null && !status.capabilities().toolsFlag()) {
             return RunOutcome.failure(null,FailureCodes.CLI_UNSUPPORTED,"Esta versão do Claude Code não garante a restrição de ferramentas exigida. Atualize a CLI antes de executar.",List.of());
         }
