@@ -17,14 +17,23 @@ import java.util.TreeMap;
  *
  * <p>Convenções: os arquivos estão listados em {@link #MIGRATIONS}; uma migração já aplicada nunca é
  * editada (o checksum é conferido na inicialização); comandos terminam em ponto e vírgula no fim da
- * linha; não há gatilhos, para que essa divisão simples seja suficiente.
+ * linha. Corpos de gatilhos ficam inteiros em uma linha, incluindo seus pontos e vírgulas internos.
  */
 public final class Migrator {
 
     /** Ordem de aplicação. Acrescente novas migrações ao final. */
     public static final List<String> MIGRATIONS = List.of(
             "V001__base.sql",
-            "V002__planejamento.sql");
+            "V002__planejamento.sql",
+            "V003__coordination.sql",
+            "V004__workflows.sql",
+            "V005__terminal.sql",
+            "V006__prices.sql",
+            "V007__budget_periods.sql",
+            "V008__workflow_criteria.sql",
+            "V009__mcp_scope.sql",
+            "V010__budget_history.sql",
+            "V011__quota_governance.sql");
 
     public record Applied(int version, String name) {
     }
