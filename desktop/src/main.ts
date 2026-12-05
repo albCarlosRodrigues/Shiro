@@ -2,7 +2,7 @@ import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, screen, 
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { BackendProcess, BackendStartError, resolveLayout } from './backend';
+import { BackendProcess, BackendStartError, ShutdownLog, resolveLayout } from './backend';
 import { closeAction, loadBackground, saveBackground, shouldNotify, validateBackgroundSetting, validateNotification } from './background';
 import {
   CHANNELS, IpcValidationError, isTrustedSender, validateOpenText, validatePath, validatePickFolder, validateSaveText,
@@ -147,8 +147,9 @@ function createWindow(): void {
   // logoff, reinício ou desligamento do Windows: sem diálogo; pede o encerramento ordenado do serviço e sai
   mainWindow.on('session-end', () => {
     closeRequested = true;
-    void (backend?.stop(5_000) ?? Promise.resolve()).finally(() => {
+    void (backend?.stop(5_000) ?? Promise.resolve()).finally(async () => {
       quitting = true;
+      await backendLog.close();
       app.quit();
     });
   });
@@ -296,11 +297,13 @@ app.on('window-all-closed', () => {
 async function requestQuit(): Promise<void> {
   if (closeRequested) return;
   closeRequested = true;
+  const timing = new ShutdownLog(backendLog);
   try {
-    const work = backend ? await backend.activeWork() : null;
+    const work = backend ? await backend.activeWork(timing) : null;
     if (work?.active && mainWindow) {
       // pode estar escondida na bandeja: o aviso precisa aparecer
       showWindow();
+      const confirmation = performance.now();
       const { response } = await dialog.showMessageBox(mainWindow, {
         type: 'warning',
         title: 'Há trabalho em andamento',
@@ -311,13 +314,16 @@ async function requestQuit(): Promise<void> {
         cancelId: 1,
         noLink: true,
       });
+      timing.phase('confirmacao', confirmation, 'ok');
       if (response !== 0) {
+        timing.total('cancelado');
         closeRequested = false;
         return;
       }
     }
     void mainWindow?.loadURL(splash('Encerrando…'));
-    await backend?.stop();
+    if (backend) await backend.stop(undefined, timing);
+    else timing.total('sem_processo');
   } finally {
     if (closeRequested) {
       quitting = true;
@@ -333,8 +339,9 @@ async function requestQuit(): Promise<void> {
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     closeRequested = true;
-    void (backend?.stop(5_000) ?? Promise.resolve()).finally(() => {
+    void (backend?.stop(5_000) ?? Promise.resolve()).finally(async () => {
       quitting = true;
+      await backendLog.close();
       app.quit();
     });
   });
