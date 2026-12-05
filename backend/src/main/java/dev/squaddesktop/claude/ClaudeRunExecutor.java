@@ -56,6 +56,9 @@ public final class ClaudeRunExecutor implements RunExecutor {
         if (!status.usable()) {
             return RunOutcome.failure(null, FailureCodes.CLI_UNSUPPORTED, status.problem(), List.of());
         }
+        if(spec.tools()!=null && !status.capabilities().toolsFlag()) {
+            return RunOutcome.failure(null,FailureCodes.CLI_UNSUPPORTED,"Esta versão do Claude Code não garante a restrição de ferramentas exigida. Atualize a CLI antes de executar.",List.of());
+        }
         if (Boolean.FALSE.equals(status.authenticated())) {
             return RunOutcome.failure(null, FailureCodes.NOT_AUTHENTICATED, status.problem(), List.of());
         }
@@ -65,6 +68,7 @@ public final class ClaudeRunExecutor implements RunExecutor {
         }
 
         Path promptFile = null;
+        Path mcpFile = null;
         List<String> display = List.of();
         try {
             if (!Texts.isBlank(spec.systemPrompt())) {
@@ -75,6 +79,12 @@ public final class ClaudeRunExecutor implements RunExecutor {
             ClaudeCommandBuilder.Command built = ClaudeCommandBuilder.build(spec, status.capabilities(), promptFile);
             List<String> command = new ArrayList<>(snapshot.installation().launcher());
             command.addAll(built.args());
+            if(spec.mcpConfig()!=null) {
+                Files.createDirectories(tempDir);
+                mcpFile=Files.createTempFile(tempDir,"mcp-",".json");
+                Files.writeString(mcpFile,spec.mcpConfig(),StandardCharsets.UTF_8);
+                command.addAll(List.of("--strict-mcp-config","--mcp-config",mcpFile.toString()));
+            }
             display = ClaudeCommandBuilder.forDisplay(snapshot.installation().launcher(), built.args(), promptFile);
             sink.accept(new AgentEvent.Console("command", String.join(" ", display)));
             for (String skipped : built.skipped()) {
@@ -87,6 +97,7 @@ public final class ClaudeRunExecutor implements RunExecutor {
                     "Não foi possível iniciar o Claude Code: " + e.getMessage(), display);
         } finally {
             deleteQuietly(promptFile);
+            deleteQuietly(mcpFile);
         }
     }
 
