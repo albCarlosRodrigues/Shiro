@@ -392,7 +392,8 @@ public class RunOrchestrator implements AutoCloseable {
         Project project = projects.get(run.projectId());
         Session session = sessions.get(run.sessionId());
         boolean conversation = run.kind() != RunKind.EXECUTION;
-        String systemPrompt = InstructionComposer.compose(agent, project, documents.list(project.id()));
+        String systemPrompt = InstructionComposer.compose(agent, project,
+                realExecutor instanceof dev.squaddesktop.execution.ExecutorRouter && !run.demo() ? List.of() : documents.list(project.id()));
         String prompt = InstructionComposer.turnPrompt(
                 conversation ? InstructionComposer.Mode.CONVERSATION : InstructionComposer.Mode.EXECUTION, run.prompt());
 

@@ -7,6 +7,11 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class RunControl {
 
     private final AtomicBoolean cancelled = new AtomicBoolean();
+    private final AtomicBoolean routingPaused = new AtomicBoolean();
+
+    public boolean routingPaused() {return routingPaused.get();}
+    public void pauseRouting() {routingPaused.set(true);}
+    public void resumeRouting() {routingPaused.set(false);}
     private final AtomicReference<Runnable> hook = new AtomicReference<>();
 
     public boolean cancelled() {

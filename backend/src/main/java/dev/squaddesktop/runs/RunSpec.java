@@ -29,5 +29,11 @@ public record RunSpec(
         String newSessionId,
         Double maxBudgetUsd,
         Duration timeout,
-        String agentName) {
+        String agentName,
+        String mcpConfig) {
+    public RunSpec(String runId,RunKind kind,Path cwd,String prompt,String systemPrompt,String model,String effort,String permissionMode,
+            List<String> tools,List<String> allowedTools,List<String> disallowedTools,String resumeSessionId,String newSessionId,
+            Double maxBudgetUsd,Duration timeout,String agentName) {
+        this(runId,kind,cwd,prompt,systemPrompt,model,effort,permissionMode,tools,allowedTools,disallowedTools,resumeSessionId,newSessionId,maxBudgetUsd,timeout,agentName,null);
+    }
 }
