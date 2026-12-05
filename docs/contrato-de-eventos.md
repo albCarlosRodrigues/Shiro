@@ -15,7 +15,7 @@ Implementação: `backend/src/main/java/dev/squaddesktop/runs/AgentEvent.java`.
 |---|---|---|
 | `hello` | ao conectar | `{"cursor": <último id gravado>}` |
 | `run` | cada evento | envelope abaixo |
-| comentário `ping` | a cada 15 s | — |
+| comentário `ping` | a cada 2 s enquanto a fila da conexão estiver vazia | — |
 
 Envelope do evento `run`:
 
