@@ -40,11 +40,17 @@ public final class PortableContext {
         return db.read(tx -> tx.query("SELECT m.* FROM project_memory m WHERE project_id=? AND version=(SELECT max(version) FROM project_memory WHERE id=m.id) ORDER BY created_at DESC",
                 r->ExecutionStore.map(r,"id","version","project_id","profile","kind","content","source","approved","valid_until","removed","created_at"),project));
     }
+    record Turn(Packet packet, Map<String,String> context) { }
+
     public Packet build(String runId, RunSpec spec, ExecutionPolicy.Target target) {
         var scope=db.read(tx->tx.queryOne("SELECT project_id,session_id FROM run WHERE id=?",r->List.of(r.str("project_id"),r.str("session_id")),runId).orElseThrow());
         return preview(scope.get(0),scope.get(1),spec,target);
     }
     public Packet preview(String project,String session,RunSpec spec,ExecutionPolicy.Target target) {
+        return turn(project,session,spec,target,null).packet();
+    }
+
+    Turn turn(String project, String session, RunSpec spec, ExecutionPolicy.Target target, Map<String,Object> previous) {
         return db.read(tx -> {
             var candidates=new ArrayList<Map<String,Object>>();
             String task=session==null?null:tx.scalarString("SELECT feature_id FROM session WHERE id=?",session);
@@ -62,9 +68,25 @@ public final class PortableContext {
                 String ref="memory:"+m.get("id")+"@"+m.get("version");
                 if(((Number)m.get("removed")).intValue()!=0 || ((Number)m.get("approved")).intValue()==0
                         || (m.get("valid_until")!=null && !java.time.Instant.parse((String)m.get("valid_until")).isAfter(clock.instant()))) {
-                    omitted.add(ref+" (removida, não aprovada ou vencida)");continue;
+                    if (previous == null) omitted.add(ref+" (removida, não aprovada ou vencida)");
+                    continue;
                 }
                 var entry=new LinkedHashMap<String,Object>(m);entry.put("source",ref+"; "+m.get("source"));candidates.add(entry);
+            }
+            // O manifesto guarda só as versões entregues. Fontes omitidas continuam elegíveis.
+            var context = new LinkedHashMap<String,String>();
+            var removed = new java.util.LinkedHashSet<String>();
+            if (previous != null) {
+                removed.addAll(previous.keySet());
+                candidates.removeIf(source -> {
+                    String key = key(source);
+                    removed.remove(key);
+                    String version = version(source);
+                    if (!version.equals(previous.get(key))) return false;
+                    context.put(key,version);
+                    return true;
+                });
+                removed.forEach(key -> omitted.add(key+" (removida ou indisponível; desconsidere a versão anterior)"));
             }
             Set<String> words=new java.util.HashSet<>(List.of(spec.prompt().toLowerCase(Locale.ROOT).split("\\W+")));
             candidates.sort(Comparator.<Map<String,Object>>comparingInt(m->score(m,words)).reversed());
@@ -77,11 +99,15 @@ public final class PortableContext {
             for(var candidate:candidates) {
                 long size=bytes(String.valueOf(candidate.get("content")))+bytes(String.valueOf(candidate.get("source")))+256;
                 boolean decision="DECISION".equals(candidate.get("kind")) || "ADR".equals(candidate.get("kind")) || "TASK_STATE".equals(candidate.get("kind"));
-                if(used+size<=capacity) { selected.add(candidate);used+=size; }
+                if(used+size<=capacity) { selected.add(candidate);context.put(key(candidate),version(candidate));used+=size; }
                 else if(decision) throw ApiException.conflict("context_decisions","Decisões obrigatórias não cabem no destino. Nenhuma foi descartada.");
                 else omitted.add(candidate.get("source")+" (recuperável; fora do orçamento de contexto)");
             }
-            var messages=tx.query("SELECT id,role,content,created_at FROM message WHERE session_id=? ORDER BY created_at,id",r->ExecutionStore.map(r,"id","role","content","created_at"),session);
+            var messages = previous == null ? tx.query("""
+                    SELECT id,role,content,created_at FROM message
+                    WHERE session_id=? AND NOT (run_id IS NOT NULL AND run_id IS ? AND role='USER') ORDER BY seq
+                    """,r->ExecutionStore.map(r,"id","role","content","created_at"),session,spec.runId())
+                    : List.<Map<String,Object>>of();
             var included=new ArrayList<Map<String,Object>>();
             // Histórico completo permanece no SQLite; trechos selecionados mantêm o identificador original.
             for(int i=messages.size()-1;i>=0;i--) {
@@ -91,10 +117,26 @@ public final class PortableContext {
             }
             // Não excede contexto só com a lista de referências omitidas.
             if(used+bytes(omitted.toString())>capacity) throw ApiException.conflict("context_manifest","Manifesto de omissões não cabe no destino; solicite recuperação por etapas.");
-            return new Packet(1,spec.prompt(),instructions,"Executar a instrução autorizada integral em run:"+spec.runId()+"/prompt; conferir evidências antes de repetir qualquer ação externa.",
-                    spec.cwd().toString(),List.copyOf(selected),List.copyOf(omitted),List.copyOf(included));
+            return new Turn(new Packet(1,spec.prompt(),instructions,"Executar a instrução autorizada integral em run:"+spec.runId()+"/prompt; conferir evidências antes de repetir qualquer ação externa.",
+                    spec.cwd().toString(),List.copyOf(selected),List.copyOf(omitted),List.copyOf(included)),context);
         });
     }
+    private static String key(Map<String,Object> source) {
+        String ref = (String) source.get("source");
+        return ref.split("@",2)[0];
+    }
+
+    private static String version(Map<String,Object> source) {
+        if (!"TASK_STATE".equals(source.get("kind"))) return source.get("version").toString();
+        // O estado da tarefa não tem coluna de versão.
+        try {
+            byte[] state = source.get("content").toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(state));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private static int score(Map<String,Object> source,Set<String> words) {
         int score="DECISION".equals(source.get("kind")) || "ADR".equals(source.get("kind")) || "TASK_STATE".equals(source.get("kind"))?100000:0;
         String text=(source.get("title")+" "+source.get("content")).toLowerCase(Locale.ROOT);
