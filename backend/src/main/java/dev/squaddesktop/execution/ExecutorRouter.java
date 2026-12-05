@@ -99,16 +99,28 @@ public final class ExecutorRouter implements RunExecutor {
                 }
                 RunSpec contextual=new RunSpec(spec.runId(),spec.kind(),spec.cwd(),spec.prompt(),java.util.Objects.toString(spec.systemPrompt(),"")+extra,
                         spec.model(),spec.effort(),spec.permissionMode(),spec.tools(),spec.allowedTools(),spec.disallowedTools(),spec.resumeSessionId(),spec.newSessionId(),spec.maxBudgetUsd(),spec.timeout(),spec.agentName());
-                PortableContext.Packet packet=context.build(spec.runId(),contextual,target);
-                var git=new dev.squaddesktop.features.GitWorkspace();
-                String tree=git.isRepository(spec.cwd())?git.snapshot(spec.cwd()):"unavailable: workspace sem Git";
-                String checkpoint=store.checkpoint(spec.runId(),generation,Map.of("version",1,"packet",packet,"codeTree",tree,"workspace",spec.cwd().toString(),"safeBoundary",true));
-                ledger.reserve(attempt,spec.runId(),target,policy);
                 String resume=store.nativeSession(session,target);
                 if(resume==null && target.executor().equals("claude-code")) resume=spec.resumeSessionId();
+                if(!adapter.capabilities().resume() || (resume!=null && resume.isBlank())) resume=null;
+                var previous=store.previousContext(session,attempt,target,resume,spec.cwd().toString());
+                var turn=context.turn(project,session,contextual,target,previous);
+                var packet=turn.packet();
+                var git=new dev.squaddesktop.features.GitWorkspace();
+                String tree=git.isRepository(spec.cwd())?git.snapshot(spec.cwd()):"unavailable: workspace sem Git";
+                String checkpoint=store.checkpoint(spec.runId(),generation,Map.of("version",1,"packet",packet,"context",turn.context(),"memoryProfile",target.memoryProfile(),"codeTree",tree,"workspace",spec.cwd().toString(),"safeBoundary",true));
+                ledger.reserve(attempt,spec.runId(),target,policy);
                 String model=target.model()!=null?target.model():target.executor().equals("claude-code")?spec.model():null;
-                var transport=new PortableContext.Packet(packet.version(),packet.objective(),"",packet.nextAction(),packet.workspace(),packet.sources(),packet.omitted(),packet.messages());
-                String portablePrompt="[Estado portátil Shiro v1; fontes e omissões]\n"+json.write(transport);
+                String portablePrompt;
+                if(previous==null) {
+                    var transport=new PortableContext.Packet(packet.version(),packet.objective(),"",packet.nextAction(),packet.workspace(),packet.sources(),packet.omitted(),packet.messages());
+                    portablePrompt="[Estado portátil Shiro v1; fontes e omissões]\n"+json.write(transport);
+                } else if(packet.sources().isEmpty() && packet.omitted().isEmpty()) {
+                    portablePrompt=spec.prompt();
+                } else {
+                    portablePrompt="[Atualizações de contexto Shiro v1]\n"+json.write(Map.of(
+                            "sources",packet.sources(),"omitted",packet.omitted()))+"\n\n"+spec.prompt();
+                }
+                String[] startedSession={null};
                 if(portablePrompt.getBytes(java.nio.charset.StandardCharsets.UTF_8).length+contextual.systemPrompt().getBytes(java.nio.charset.StandardCharsets.UTF_8).length>target.contextTokens()-4096L)
                     throw ApiException.conflict("context_capacity","Contexto serializado excede a capacidade reservada do destino. Nenhuma chamada foi enviada.");
                 RunSpec adapted=new RunSpec(spec.runId(),spec.kind(),spec.cwd(),portablePrompt,
@@ -126,6 +138,7 @@ public final class ExecutorRouter implements RunExecutor {
                     if(event instanceof AgentEvent.Started started) {
                         sent[0]=true;store.state(attempt,"RUNNING",null,false);
                         store.database().writeVoid(tx->tx.update("UPDATE execution_attempt SET model=coalesce(?,model) WHERE id=?",started.model(),attempt));
+                        startedSession[0]=started.claudeSessionId();
                         if(started.claudeSessionId()!=null) store.nativeSession(session,target,started.claudeSessionId());
                         if(!target.executor().equals("claude-code")) {
                             sink.accept(new AgentEvent.Started(null,started.model(),started.cwd(),started.permissionMode(),started.tools(),started.cliVersion(),started.resumed()));return;
@@ -141,6 +154,8 @@ public final class ExecutorRouter implements RunExecutor {
                 boolean preflightFailure=!sent[0] && List.of(FailureCodes.CLI_NOT_FOUND,FailureCodes.NOT_AUTHENTICATED,FailureCodes.CLI_UNSUPPORTED,FailureCodes.SPAWN_FAILED).contains(java.util.Objects.toString(result.failureCode(),""));
                 ledger.settle(attempt,!preflightFailure,result.failureCode()==null && !control.cancelled() && !result.timedOut());
                 String state=control.cancelled()?"CANCELLED":result.failureCode()==null?"COMPLETED":"PAUSED";
+                if("COMPLETED".equals(state) && !result.timedOut() && !denied[0] && startedSession[0]!=null)
+                    store.confirmContext(checkpoint,startedSession[0]);
                 store.state(attempt,state,result.failureMessage(),true);
                 // Limite temporário sem nenhuma saída, ferramenta ou negação: nada foi feito pelo modelo, então esperar e repetir é seguro.
                 boolean noEffects=!tools[0] && !denied[0] && !output[0];

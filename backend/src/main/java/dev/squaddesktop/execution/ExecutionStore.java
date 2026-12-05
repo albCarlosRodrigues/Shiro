@@ -89,6 +89,28 @@ public final class ExecutionStore {
         db.writeVoid(tx -> tx.update("INSERT INTO executor_session VALUES(?,?,?,?,?) ON CONFLICT(session_id,executor,account) DO UPDATE SET native_id=excluded.native_id,updated_at=excluded.updated_at",
                 session, target.executor(), target.account(), nativeId, now()));
     }
+    // Só a última tentativa da sessão pode servir de base. Uma troca ou falha invalida a continuidade.
+    Map<String,Object> previousContext(String session, String attempt, ExecutionPolicy.Target target, String nativeId, String workspace) {
+        if (nativeId == null || nativeId.isBlank()) return null;
+        String manifest = db.read(tx -> tx.scalarString("""
+                WITH previous AS (
+                    SELECT a.* FROM execution_attempt a JOIN run r ON r.id=a.run_id
+                    WHERE r.session_id=? AND a.id<>? ORDER BY a.rowid DESC LIMIT 1
+                )
+                SELECT json_extract(c.payload,'$.context') FROM previous a
+                JOIN task_checkpoint c ON c.run_id=a.run_id AND c.generation=a.generation
+                WHERE a.state='COMPLETED' AND a.executor=? AND a.account=?
+                  AND json_extract(c.payload,'$.nativeId')=? AND json_extract(c.payload,'$.workspace')=?
+                  AND json_extract(c.payload,'$.memoryProfile')=?
+                """, session, attempt, target.executor(), target.account(), nativeId, workspace, target.memoryProfile()));
+        return manifest == null ? null : JsonValues.map(json.parse(manifest));
+    }
+
+    void confirmContext(String checkpoint, String nativeId) {
+        db.writeVoid(tx -> tx.update("UPDATE task_checkpoint SET payload=json_set(payload,'$.nativeId',?) WHERE id=?",
+                nativeId, checkpoint));
+    }
+
     public String checkpoint(String run, int generation, Object payload) {
         String id = Ids.newId();
         db.writeVoid(tx -> tx.update("INSERT INTO task_checkpoint VALUES(?,?,?,?,?,?)", id, run, generation, 1, json.write(payload), now()));
