@@ -222,6 +222,7 @@ export class BackendProcess {
       }
       await delay(100);
     }
+    log.write('WARN inicializacao acionando killTree por tempo esgotado.\n');
     await killTree(child);
     throw new BackendStartError('O serviço local não ficou pronto a tempo.', log.tail());
   }
@@ -245,44 +246,68 @@ export class BackendProcess {
     }
   }
 
-  async activeWork(): Promise<{ active: boolean; runs: number } | null> {
+  async activeWork(timing: ShutdownLog): Promise<{ active: boolean; runs: number } | null> {
+    const check = performance.now();
     try {
-      return await this.request<{ active: boolean; runs: number }>('GET', '/api/system/active-work', 3_000);
+      const work = await this.request<{ active: boolean; runs: number }>('GET', '/api/system/active-work', 3_000);
+      timing.phase('activeWork', check, 'ok');
+      return work;
     } catch {
+      timing.phase('activeWork', check, 'falha');
       return null;
     }
   }
 
   /** Encerramento ordenado: o serviço cancela execuções e encerra os processos do Claude Code; depois força, se preciso. */
-  async stop(graceMs = 12_000): Promise<void> {
+  async stop(graceMs = 12_000, timing = new ShutdownLog(this.options.log)): Promise<void> {
     const child = this.child;
-    if (!child) return;
+    if (!child) {
+      timing.total('sem_processo');
+      return;
+    }
     this.stopping = true;
     const exited = new Promise<void>(resolve => {
       if (child.exitCode !== null) resolve();
       else child.once('exit', () => resolve());
     });
-    const started = Date.now();
+    let forced = false;
     try {
-      await this.request('POST', '/api/system/shutdown', 3_000);
-    } catch {
-      // serviço não respondeu: segue para o encerramento forçado
+      const post = performance.now();
+      const ok = await this.request('POST', '/api/system/shutdown', 3_000).then(() => true, () => false);
+      timing.phase('postShutdown', post, ok ? 'ok' : 'falha');
+
+      const wait = performance.now();
+      const finished = await Promise.race([exited.then(() => true), delay(graceMs).then(() => false)]);
+      timing.phase('waitExit', wait, finished ? 'ok' : 'timeout');
+      if (!finished) {
+        forced = true;
+        this.options.log.write('WARN shutdown origem=shell acionando killTree por tempo esgotado.\n');
+        const kill = performance.now();
+        await killTree(child);
+        timing.phase('killTree', kill, 'ok');
+      }
+    } finally {
+      timing.total(forced ? 'forcado' : 'normal', child.exitCode);
     }
-    const finished = await Promise.race([exited.then(() => true), delay(graceMs).then(() => false)]);
-    if (!finished) {
-      this.options.log.write('O serviço não encerrou no prazo; encerrando a árvore de processos.\n');
-      await killTree(child);
-    }
-    this.options.log.write(shutdownSummary(Date.now() - started, !finished, child.exitCode));
   }
 }
 
-/** Linha de log de cada fechamento: quanto tempo levou desde o pedido e se foi preciso forçar. */
-export function shutdownSummary(elapsedMs: number, forced: boolean, code: number | null): string {
-  const seconds = (elapsedMs / 1000).toFixed(2);
-  return forced
-    ? `Encerramento forçado depois de ${seconds} s (o serviço não saiu no prazo).\n`
-    : `Encerramento concluído em ${seconds} s (código ${code ?? 'desconhecido'}).\n`;
+/** Um relógio por tentativa de saída, desde a consulta de trabalho ativo até a saída da JVM. */
+export class ShutdownLog {
+  private readonly started = performance.now();
+
+  constructor(private readonly log: LogFile) {}
+
+  phase(name: 'activeWork' | 'confirmacao' | 'postShutdown' | 'waitExit' | 'killTree', since: number,
+        result: 'ok' | 'falha' | 'timeout'): void {
+    const now = performance.now();
+    this.log.write(`shutdown fase=${name} ms=${Math.floor(now - since)} total_ms=${Math.floor(now - this.started)} origem=shell resultado=${result}\n`);
+  }
+
+  total(result: 'normal' | 'forcado' | 'cancelado' | 'sem_processo', code: number | null = null): void {
+    const ms = Math.floor(performance.now() - this.started);
+    this.log.write(`shutdown fase=total ms=${ms} total_ms=${ms} origem=shell resultado=${result} codigo=${code ?? 'desconhecido'}\n`);
+  }
 }
 
 function delay(ms: number): Promise<void> {
