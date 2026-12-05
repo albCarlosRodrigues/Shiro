@@ -51,9 +51,14 @@ export function resolveLayout(input: LayoutInput): BackendLayout {
   };
 }
 
+export const SHUTDOWN_PHASE_MS = 8_000;
+// Execuções e graceful do Spring, mais Tomcat, resposta HTTP e fechamento do banco/JVM.
+export const SHUTDOWN_GRACE_MS = 2 * SHUTDOWN_PHASE_MS + 4_000;
+
 /** Argumentos da JVM: separados (nunca uma linha de shell), o que mantém caminhos com espaços e acentos intactos. */
 export function javaArgs(layout: BackendLayout): string[] {
   return [
+    `-Dspring.lifecycle.timeout-per-shutdown-phase=${SHUTDOWN_PHASE_MS}ms`,
     '-Xms48m',
     '-Xmx768m',
     '-XX:+UseSerialGC',
@@ -254,7 +259,7 @@ export class BackendProcess {
   }
 
   /** Encerramento ordenado: o serviço cancela execuções e encerra os processos do Claude Code; depois força, se preciso. */
-  async stop(graceMs = 12_000): Promise<void> {
+  async stop(): Promise<void> {
     const child = this.child;
     if (!child) return;
     this.stopping = true;
@@ -268,7 +273,12 @@ export class BackendProcess {
     } catch {
       // serviço não respondeu: segue para o encerramento forçado
     }
-    const finished = await Promise.race([exited.then(() => true), delay(graceMs).then(() => false)]);
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<boolean>(resolve => {
+      timer = setTimeout(() => resolve(false), SHUTDOWN_GRACE_MS);
+    });
+    const finished = await Promise.race([exited.then(() => true), timeout]);
+    clearTimeout(timer);
     if (!finished) {
       this.options.log.write('O serviço não encerrou no prazo; encerrando a árvore de processos.\n');
       await killTree(child);

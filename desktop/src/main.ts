@@ -147,7 +147,7 @@ function createWindow(): void {
   // logoff, reinício ou desligamento do Windows: sem diálogo; pede o encerramento ordenado do serviço e sai
   mainWindow.on('session-end', () => {
     closeRequested = true;
-    void (backend?.stop(5_000) ?? Promise.resolve()).finally(() => {
+    void (backend?.stop() ?? Promise.resolve()).finally(() => {
       quitting = true;
       app.quit();
     });
@@ -333,7 +333,7 @@ async function requestQuit(): Promise<void> {
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     closeRequested = true;
-    void (backend?.stop(5_000) ?? Promise.resolve()).finally(() => {
+    void (backend?.stop() ?? Promise.resolve()).finally(() => {
       quitting = true;
       app.quit();
     });
