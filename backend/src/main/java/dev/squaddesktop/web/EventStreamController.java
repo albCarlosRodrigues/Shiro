@@ -3,11 +3,9 @@ package dev.squaddesktop.web;
 import java.io.IOException;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 import org.springframework.http.MediaType;
@@ -21,7 +19,6 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import dev.squaddesktop.runs.EventBus;
 import dev.squaddesktop.runs.EventStore;
 import dev.squaddesktop.runs.StoredEvent;
-import jakarta.annotation.PreDestroy;
 
 /**
  * Transmissão de eventos de execução por SSE.
@@ -36,15 +33,13 @@ import jakarta.annotation.PreDestroy;
 public class EventStreamController {
 
     private static final int REPLAY_LIMIT = 2_000;
-    private static final StoredEvent HEARTBEAT = new StoredEvent(-1, null, null, "heartbeat", "{}", null);
+    private static final long HEARTBEAT_INTERVAL_SECONDS = 2;
 
     private final EventBus bus;
     private final EventStore store;
     /** Emissores abertos: completados no encerramento para o graceful shutdown não esperar por eles. */
     private final Set<SseEmitter> open = ConcurrentHashMap.newKeySet();
     private volatile boolean closing;
-    private final ScheduledExecutorService heartbeats =
-            Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon().name("sse-heartbeat").factory());
 
     public EventStreamController(EventBus bus, EventStore store) {
         this.bus = bus;
@@ -70,10 +65,9 @@ public class EventStreamController {
                 emitter.completeWithError(new IOException("cliente lento demais; reconecte para retomar"));
             }
         });
-        var beat = heartbeats.scheduleAtFixedRate(() -> queue.offer(HEARTBEAT), 15, 15, TimeUnit.SECONDS);
         Thread sender = Thread.ofVirtual().name("sse-sender").start(() -> {
-            long sent = cursor < 0 ? store.lastId() : cursor;
             try {
+                long sent = cursor < 0 ? store.lastId() : cursor;
                 emitter.send(SseEmitter.event().name("hello").data("{\"cursor\":" + sent + "}", MediaType.APPLICATION_JSON));
                 if (cursor >= 0) {
                     List<StoredEvent> missed = store.after(cursor, REPLAY_LIMIT);
@@ -83,8 +77,9 @@ public class EventStreamController {
                     }
                 }
                 while (!Thread.currentThread().isInterrupted()) {
-                    StoredEvent event = queue.take();
-                    if (event == HEARTBEAT) {
+                    // Uma escrita durante a ociosidade permite ao servlet detectar que o cliente fechou.
+                    StoredEvent event = queue.poll(HEARTBEAT_INTERVAL_SECONDS, TimeUnit.SECONDS);
+                    if (event == null) {
                         emitter.send(SseEmitter.event().comment("ping"));
                         continue;
                     }
@@ -104,13 +99,11 @@ public class EventStreamController {
                 completeQuietly(emitter);
             } finally {
                 subscription.close();
-                beat.cancel(false);
             }
         });
         Runnable cleanup = () -> {
             open.remove(emitter);
             subscription.close();
-            beat.cancel(false);
             sender.interrupt();
         };
         emitter.onCompletion(cleanup);
@@ -184,10 +177,5 @@ public class EventStreamController {
     @org.springframework.context.event.EventListener(org.springframework.context.event.ContextClosedEvent.class)
     void onContextClosed() {
         completeAll();
-    }
-
-    @PreDestroy
-    void stop() {
-        heartbeats.shutdownNow();
     }
 }
