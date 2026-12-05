@@ -5,9 +5,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Logger;
 import java.util.stream.Stream;
 
@@ -44,6 +44,7 @@ public class AppLifecycle {
     private final ClaudeEnvironment claude;
     private final FeatureRunner featureRunner;
     private final PlanningService planning;
+    private final AtomicBoolean stopping = new AtomicBoolean();
     private volatile int port;
 
     public AppLifecycle(RunOrchestrator runs, SquadPaths paths, SquadSettings settings, JsonCodec json, Environment environment,
@@ -82,13 +83,16 @@ public class AppLifecycle {
 
     /** Pedido de encerramento vindo do shell desktop: cancela execuções e fecha o contexto fora da thread da requisição. */
     public void requestShutdown() {
+        if (!stopping.compareAndSet(false, true)) {
+            return;
+        }
         Thread.ofPlatform().name("squad-shutdown").start(() -> {
             try {
                 Thread.sleep(150);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-            runs.shutdown(Duration.ofSeconds(8));
+            runs.shutdown();
             int code = org.springframework.boot.SpringApplication.exit(context, () -> 0);
             System.exit(code);
         });

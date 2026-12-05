@@ -5,6 +5,7 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -84,12 +85,16 @@ public class RunOrchestrator implements AutoCloseable {
     private final Object schedulingLock = new Object();
     private final Map<String, ActiveRun> active = new ConcurrentHashMap<>();
     private final ScheduledExecutorService ticker;
+    private final Duration shutdownGrace;
+    // A execução sai de active antes dos callbacks, que ainda podem consultar o banco.
+    private final Set<Thread> workers = new HashSet<>();
     private volatile boolean paused;
     private volatile boolean closing;
 
     public RunOrchestrator(Database database, Clock clock, JsonCodec json, SettingsService settings, ProjectService projects,
             AgentService agents, SessionService sessions, DocumentService documents, RunExecutor realExecutor,
-            RunExecutor demoExecutor, EventStore store, EventBus bus, Path scratchRoot) {
+            RunExecutor demoExecutor, EventStore store, EventBus bus, Path scratchRoot, Duration shutdownGrace) {
+        this.shutdownGrace = shutdownGrace;
         this.database = database;
         this.clock = clock;
         this.json = json;
@@ -292,16 +297,30 @@ public class RunOrchestrator implements AutoCloseable {
      * Encerra as execuções em andamento (com seus processos) e para de iniciar novas.
      * As execuções ficam como interrompidas; as que estavam na fila são marcadas na próxima inicialização.
      */
-    public void shutdown(Duration grace) {
-        closing = true;
-        List<ActiveRun> running = new ArrayList<>(active.values());
-        running.forEach(run -> run.control.cancel());
+    public void shutdown() {
+        shutdown(shutdownGrace);
+    }
+
+    synchronized void shutdown(Duration grace) {
         long deadline = System.nanoTime() + grace.toNanos();
-        for (ActiveRun run : running) {
+        List<Thread> pending;
+        // schedulingLock também protege operações de banco e cancelamentos manuais, que podem bloquear.
+        synchronized (workers) {
+            if (closing) {
+                return; // close() do Spring não renova o prazo.
+            }
+            closing = true;
+            pending = new ArrayList<>(workers);
+            // Cada árvore pode demorar para sair. Dispare todas antes de esperar pela primeira.
+            for (ActiveRun run : active.values()) {
+                pending.add(Thread.startVirtualThread(run.control::cancel));
+            }
+        }
+        for (Thread thread : pending) {
             long remaining = deadline - System.nanoTime();
             if (remaining > 0) {
                 try {
-                    run.thread.join(Duration.ofNanos(remaining));
+                    thread.join(Duration.ofNanos(remaining));
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     break;
@@ -312,7 +331,7 @@ public class RunOrchestrator implements AutoCloseable {
 
     @Override
     public void close() {
-        shutdown(Duration.ofSeconds(8));
+        shutdown();
         ticker.shutdownNow();
     }
 
@@ -323,9 +342,12 @@ public class RunOrchestrator implements AutoCloseable {
             return;
         }
         synchronized (schedulingLock) {
+            if (closing) {
+                return;
+            }
             int limit = settings.get().maxConcurrentRuns();
             for (Run run : database.read(repository::queued)) {
-                if (active.size() >= limit) {
+                if (closing || active.size() >= limit) {
                     break;
                 }
                 boolean sameSession = active.values().stream().anyMatch(a -> a.run.sessionId().equals(run.sessionId()));
@@ -343,9 +365,23 @@ public class RunOrchestrator implements AutoCloseable {
 
     private void start(Run run) {
         ActiveRun handle = new ActiveRun(run, new RunControl(), new Recorder(run));
-        active.put(run.id(), handle);
-        handle.thread = Thread.ofVirtual().name("run-" + run.id()).unstarted(() -> execute(handle));
-        handle.thread.start();
+        Thread worker = Thread.ofVirtual().name("run-" + run.id()).unstarted(() -> {
+            try {
+                execute(handle);
+            } finally {
+                synchronized (workers) {
+                    workers.remove(Thread.currentThread());
+                }
+            }
+        });
+        synchronized (workers) {
+            if (closing) {
+                return; // STARTING será reconciliado na próxima abertura.
+            }
+            active.put(run.id(), handle);
+            workers.add(worker);
+            worker.start();
+        }
     }
 
     private void execute(ActiveRun handle) {
@@ -502,7 +538,6 @@ public class RunOrchestrator implements AutoCloseable {
         final Run run;
         final RunControl control;
         final Recorder recorder;
-        volatile Thread thread;
 
         ActiveRun(Run run, RunControl control, Recorder recorder) {
             this.run = run;

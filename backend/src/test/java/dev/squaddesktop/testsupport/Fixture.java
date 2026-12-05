@@ -71,7 +71,7 @@ public final class Fixture implements AutoCloseable {
         this.sessions = new SessionService(database, clock);
         this.events = new EventStore(database);
         this.runs = new RunOrchestrator(database, clock, TestJson.CODEC, settings, projects, agents, sessions, documents,
-                realExecutor, new DemoRunExecutor(Duration.ofMillis(1)), events, bus, dir.resolve("rascunhos"));
+                realExecutor, new DemoRunExecutor(Duration.ofMillis(1)), events, bus, dir.resolve("rascunhos"), Duration.ofSeconds(8));
         this.signals = new ProjectSignals(bus, clock, TestJson.CODEC);
         this.members = new SquadMembers(squads, agents);
         this.features = new FeatureService(database, clock, TestJson.CODEC, agents, signals);

@@ -131,6 +131,17 @@ ou voltar. Ao sair, pede `/api/system/shutdown` (o serviço cancela execuções,
 fecha o banco) e, se o serviço não terminar no prazo, encerra a árvore de processos. O serviço também vigia o PID do
 Electron e se encerra se ele sumir.
 
+O Electron passa um prazo de 8 s por fase à JVM. O orquestrador usa a mesma configuração do Spring
+(`spring.lifecycle.timeout-per-shutdown-phase`). Na saída normal, por sinal e no fim da sessão do Windows,
+a conta é **0,15 s para responder + 8 s para execuções + 8 s para o desligamento gracioso do servidor
++ cerca de 2 s para a parada interna do Tomcat = 18,15 s**. O shell espera **20 s** após o POST
+(duas fases + 4 s), deixando cerca de 1,85 s para SQLite, JVM e variações. O POST tem limite próprio
+de 3 s. A estimativa do Tomcat não é uma garantia contra bloqueios do sistema operacional.
+
+Os cancelamentos das árvores de processos rodam em paralelo. Eles dividem o prazo das execuções com
+os leitores de pipes e os callbacks de conclusão já iniciados. Ao destruir o orquestrador, o Spring
+não reinicia essa espera. Se o serviço travar, o Electron ainda pode encerrar a árvore à força.
+
 ## Modo demonstração
 
 Executor determinístico (`demo/`), sem Claude Code e sem consumo, identificado na barra superior. Gera as mesmas

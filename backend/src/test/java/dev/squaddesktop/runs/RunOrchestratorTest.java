@@ -76,6 +76,110 @@ class RunOrchestratorTest {
     }
 
     @Test
+    void cancelaProcessosEmParaleloEAguardaPersistencia() throws Exception {
+        CountDownLatch started = new CountDownLatch(2);
+        CountDownLatch cancelling = new CountDownLatch(2);
+        AtomicInteger together = new AtomicInteger();
+        fx = new Fixture(dir, (spec, sink, control) -> {
+            CountDownLatch done = new CountDownLatch(1);
+            control.onCancel(() -> {
+                cancelling.countDown();
+                try {
+                    if (cancelling.await(3, TimeUnit.SECONDS)) {
+                        together.incrementAndGet();
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    done.countDown();
+                }
+            });
+            started.countDown();
+            try {
+                done.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return RunOutcome.success(0, "fim", List.of());
+        });
+        fx.maxConcurrent(2);
+        Project project = fx.project("loja");
+        Session a = fx.session(project, fx.operator());
+        Session b = fx.session(project, fx.operator());
+        Run first = fx.runs.submit(a.id(), "a", RunKind.CHAT).run();
+        Run second = fx.runs.submit(b.id(), "b", RunKind.CHAT).run();
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+
+        fx.runs.shutdown();
+
+        assertThat(together.get()).isEqualTo(2);
+        assertThat(fx.runs.get(first.id()).status()).isEqualTo(RunStatus.INTERRUPTED);
+        assertThat(fx.runs.get(second.id()).status()).isEqualTo(RunStatus.INTERRUPTED);
+    }
+
+    @Test
+    void fechamentoNaoRenovaPrazoQuandoCancelamentoTrava() throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        fx = new Fixture(dir, (spec, sink, control) -> {
+            control.onCancel(() -> {
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            started.countDown();
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return RunOutcome.success(0, "fim", List.of());
+        });
+        Session session = fx.session(fx.project("loja"), fx.operator());
+        Run run = fx.runs.submit(session.id(), "a", RunKind.CHAT).run();
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+        try {
+            long start = System.nanoTime();
+            fx.runs.shutdown(Duration.ofMillis(100));
+            fx.runs.close();
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(2));
+        } finally {
+            release.countDown();
+        }
+        assertThat(awaitTerminal(run.id()).status()).isEqualTo(RunStatus.INTERRUPTED);
+    }
+
+    @Test
+    void aguardaCallbackQueJaSaiuDaListaDeExecucoesAtivas() throws Exception {
+        GatedExecutor executor = new GatedExecutor();
+        fx = new Fixture(dir, executor);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        fx.runs.addListener(run -> {
+            entered.countDown();
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        Session session = fx.session(fx.project("loja"), fx.operator());
+        Run run = fx.runs.submit(session.id(), "a", RunKind.CHAT).run();
+        executor.release(run.id());
+        assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(fx.runs.queueState().running()).isZero();
+        Thread shutdown = Thread.startVirtualThread(fx.runs::shutdown);
+        try {
+            assertThat(shutdown.join(Duration.ofMillis(200))).isFalse();
+        } finally {
+            release.countDown();
+        }
+        assertThat(shutdown.join(Duration.ofSeconds(2))).isTrue();
+    }
+
+    @Test
     void conversaEmModoDemonstracaoCompletaEGravaHistorico() throws Exception {
         fx = new Fixture(dir, new GatedExecutor());
         fx.demoMode(true);

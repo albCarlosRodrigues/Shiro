@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 
-import { javaArgs, parseReady, resolveLayout, shutdownSummary, startFailureMessage, utf8Locale } from '../backend';
+import { javaArgs, parseReady, resolveLayout, SHUTDOWN_GRACE_MS, SHUTDOWN_PHASE_MS, shutdownSummary, startFailureMessage, utf8Locale } from '../backend';
 import {
   IpcValidationError, isTrustedSender, validateOpenText, validatePickFolder, validateSaveText, validateWindowAction,
 } from '../ipc-contract';
@@ -57,6 +57,12 @@ describe('serviço Java', () => {
     assert.equal(args[args.length - 1], jar);
     assert.equal(args[args.length - 2], '-jar');
     assert.ok(args.every(a => !a.includes('"')), 'nenhum argumento depende de aspas de shell');
+  });
+
+  it('reserva tempo para as duas fases do backend, a resposta HTTP e a parada do Tomcat', () => {
+    const args = javaArgs({ java: 'java', jar: 'app.jar', staticDir: '', source: 'empacotado' });
+    assert.ok(args.includes(`-Dspring.lifecycle.timeout-per-shutdown-phase=${SHUTDOWN_PHASE_MS}ms`));
+    assert.ok(SHUTDOWN_GRACE_MS > 150 + 2 * SHUTDOWN_PHASE_MS + 2_000);
   });
 
   it('lê o arquivo de prontidão', () => {

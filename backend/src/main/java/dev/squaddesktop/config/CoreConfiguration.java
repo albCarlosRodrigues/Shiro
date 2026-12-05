@@ -152,10 +152,11 @@ public class CoreConfiguration {
     @Bean(destroyMethod = "close")
     RunOrchestrator runOrchestrator(Database database, Clock clock, JsonCodec json, SettingsService settings,
             ProjectService projects, AgentService agents, SessionService sessions, DocumentService documents,
-            ClaudeEnvironment claude, EventStore store, EventBus bus, SquadPaths paths, SquadSettings squad) {
+            ClaudeEnvironment claude, EventStore store, EventBus bus, SquadPaths paths, SquadSettings squad, Environment env) {
         return new RunOrchestrator(database, clock, json, settings, projects, agents, sessions, documents,
                 new ClaudeRunExecutor(claude, json, ProcessLauncher.SYSTEM, paths.temp()),
-                new DemoRunExecutor(Duration.ofMillis(squad.demoStepMillis())), store, bus, paths.scratch());
+                new DemoRunExecutor(Duration.ofMillis(squad.demoStepMillis())), store, bus, paths.scratch(),
+                env.getRequiredProperty("spring.lifecycle.timeout-per-shutdown-phase", Duration.class));
     }
 
     @Bean
