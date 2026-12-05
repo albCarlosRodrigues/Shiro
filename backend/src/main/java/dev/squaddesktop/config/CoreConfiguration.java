@@ -16,6 +16,7 @@ import dev.squaddesktop.claude.ClaudeRunExecutor;
 import dev.squaddesktop.claude.ProcessLauncher;
 import dev.squaddesktop.demo.DemoRunExecutor;
 import dev.squaddesktop.documents.DocumentService;
+import dev.squaddesktop.execution.*;
 import dev.squaddesktop.features.FeatureRunner;
 import dev.squaddesktop.features.FeatureService;
 import dev.squaddesktop.features.GitWorkspace;
@@ -152,10 +153,55 @@ public class CoreConfiguration {
     @Bean(destroyMethod = "close")
     RunOrchestrator runOrchestrator(Database database, Clock clock, JsonCodec json, SettingsService settings,
             ProjectService projects, AgentService agents, SessionService sessions, DocumentService documents,
-            ClaudeEnvironment claude, EventStore store, EventBus bus, SquadPaths paths, SquadSettings squad) {
+            ClaudeEnvironment claude, EventStore store, EventBus bus, SquadPaths paths, SquadSettings squad, ExecutorRouter router) {
         return new RunOrchestrator(database, clock, json, settings, projects, agents, sessions, documents,
-                new ClaudeRunExecutor(claude, json, ProcessLauncher.SYSTEM, paths.temp()),
+                router,
                 new DemoRunExecutor(Duration.ofMillis(squad.demoStepMillis())), store, bus, paths.scratch());
+    }
+
+    @Bean
+    ExecutionStore executionStore(Database database, JsonCodec json, Clock clock) {
+        return new ExecutionStore(database, json, clock);
+    }
+
+    @Bean
+    UsageLedger usageLedger(Database database, Clock clock) { return new UsageLedger(database, clock); }
+
+    @Bean
+    PriceCatalog priceCatalog(Database database,Clock clock) {return new PriceCatalog(database,clock);}
+
+    @Bean
+    PortableContext portableContext(Database database, Clock clock) { return new PortableContext(database, clock); }
+
+    @Bean
+    ContextLibrary contextLibrary(Database db,JsonCodec json,Clock clock,AgentService agents) {
+        ContextLibrary library=new ContextLibrary(db,json,clock,agents);library.seed();return library;
+    }
+
+    @Bean
+    McpConfiguration mcpConfiguration(ProjectService projects,JsonCodec json,Clock clock) {return new McpConfiguration(projects,json,clock);}
+
+    @Bean
+    CodexRunExecutor codexExecutor(Database database, JsonCodec json, ExecutionStore store,SquadPaths paths) {
+        var executor=new CodexRunExecutor(() -> new CodexLocator().locate(database.read(tx ->
+                tx.scalarString("SELECT value FROM app_setting WHERE key='codexPath'"))), json, store, ProcessLauncher.SYSTEM);
+        var support=new CodexProtocolSupport(paths.temp());executor.requireSandboxSupport(support::restrictedReads);return executor;
+    }
+
+    @Bean
+    ExecutorRouter executorRouter(ClaudeEnvironment claude, JsonCodec json, SquadPaths paths,
+            ExecutionStore store, UsageLedger ledger, PortableContext context, CodexRunExecutor codex, ContextLibrary library,McpConfiguration mcp,TaskWaits waits) {
+        ExecutorRouter router=new ExecutorRouter(java.util.Map.of(
+                "claude-code", new ExecutorRouter.Adapter(ExecutorCapabilities.claude(),new ClaudeRunExecutor(claude,json,ProcessLauncher.SYSTEM,paths.temp())),
+                "codex",new ExecutorRouter.Adapter(ExecutorCapabilities.codex(),codex)),store,ledger,context,json);
+        router.setLibrary(library);router.setMcp(mcp);router.setWaits(waits);return router;
+    }
+
+    @Bean(destroyMethod = "close")
+    TaskWaits taskWaits(Database database, Clock clock) {
+        TaskWaits waits = new TaskWaits(database, clock);
+        waits.start(Duration.ofSeconds(30));
+        return waits;
     }
 
     @Bean
