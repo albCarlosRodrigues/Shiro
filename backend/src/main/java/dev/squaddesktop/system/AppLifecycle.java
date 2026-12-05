@@ -82,16 +82,41 @@ public class AppLifecycle {
 
     /** Pedido de encerramento vindo do shell desktop: cancela execuções e fecha o contexto fora da thread da requisição. */
     public void requestShutdown() {
+        long started = System.nanoTime();
         Thread.ofPlatform().name("squad-shutdown").start(() -> {
             try {
                 Thread.sleep(150);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-            runs.shutdown(Duration.ofSeconds(8));
-            int code = org.springframework.boot.SpringApplication.exit(context, () -> 0);
-            System.exit(code);
+            System.exit(shutdown(started, () -> runs.shutdown(Duration.ofSeconds(8)), context));
         });
+    }
+
+    static int shutdown(long started, Runnable stopRuns, ApplicationContext context) {
+        try {
+            long phase = System.nanoTime();
+            try {
+                stopRuns.run();
+            } finally {
+                logPhase("runs", phase, started);
+            }
+            phase = System.nanoTime();
+            try {
+                return org.springframework.boot.SpringApplication.exit(context, () -> 0);
+            } finally {
+                logPhase("spring", phase, started);
+            }
+        } finally {
+            logPhase("total", started, started);
+        }
+    }
+
+    private static void logPhase(String phase, long since, long started) {
+        long now = System.nanoTime();
+        // O shell captura stdout em backend.log mesmo após o fechamento do sistema de logs do Spring.
+        System.out.println("shutdown fase=" + phase + " ms=" + Duration.ofNanos(now - since).toMillis()
+                + " total_ms=" + Duration.ofNanos(now - started).toMillis() + " origem=backend");
     }
 
     private void writeReadyFile() {
