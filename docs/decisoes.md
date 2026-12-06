@@ -37,6 +37,8 @@ Registro curto das escolhas que moldam o projeto. Cada item diz o que foi decidi
 - **Sem `bypassPermissions` por padrão e sem botão de aprovação fictício.** O modo `-p` não tem aprovação interativa
   documentada; a saída honesta é mostrar a negação, sugerir a regra mínima e deixar a pessoa liberar e pedir de novo.
 - **Sem nova tentativa automática.** Execuções podem ter efeito em arquivos; repetir é sempre uma decisão humana.
+- **Modelo menor só com números.** Roteamento para modelo menor em operações simples depende de medição com dados
+  reais e de uma regra fixada antes de ver os números: `docs/decisao-roteamento-modelo-menor.md` (issue #7).
 
 ## Planejamento e entregas
 

@@ -30,6 +30,8 @@ await check('Interface: testes (Vitest)', () => runNpm(node, ['test'], { cwd: pa
 await check('Interface: build de produção', () => runNpm(node, ['run', 'build'], { cwd: path.join(ROOT, 'frontend'), log: path.join(LOGS, 'verify-frontend-build.log') }), 'verify-frontend-build.log');
 await check('Shell desktop: compilação', () => runNpm(node, ['run', 'build'], { cwd: path.join(ROOT, 'desktop'), log: path.join(LOGS, 'verify-desktop-build.log') }), 'verify-desktop-build.log');
 await check('Shell desktop: testes', () => runNpm(node, ['test'], { cwd: path.join(ROOT, 'desktop'), log: path.join(LOGS, 'verify-desktop-test.log') }), 'verify-desktop-test.log');
+await check('Scripts: levantamento de uso', () => runNodeScript(node, '--test', [path.join(ROOT, 'scripts', 'lib', 'usage-survey.test.mjs')],
+  { cwd: ROOT, log: path.join(LOGS, 'verify-scripts.log') }), 'verify-scripts.log');
 if (argv.has('--e2e')) {
   await check('Ponta a ponta (Electron + serviço Java)', () => runNodeScript(node, path.join(ROOT, 'desktop', 'test', 'e2e.mjs'), [],
     { cwd: path.join(ROOT, 'desktop'), log: path.join(LOGS, 'verify-e2e.log') }), 'verify-e2e.log');
